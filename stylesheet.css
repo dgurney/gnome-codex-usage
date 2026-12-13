@@ -1,0 +1,79 @@
+.codex-usage-limit,
+.codex-usage-status,
+.codex-usage-service {
+  width: 20em;
+}
+
+.codex-usage-limit,
+.codex-usage-service {
+  spacing: 6px;
+}
+
+.codex-usage-service-summary {
+  spacing: 8px;
+}
+
+.codex-usage-service-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background-color: rgba(127, 127, 127, 0.6);
+}
+
+.codex-usage-service-dot.ok {
+  background-color: #2ec27e;
+}
+
+.codex-usage-service-dot.warning {
+  background-color: #e5a50a;
+}
+
+.codex-usage-service-dot.critical {
+  background-color: #e01b24;
+}
+
+.codex-usage-title,
+.codex-usage-plan {
+  font-weight: bold;
+}
+
+.codex-usage-plan,
+.codex-usage-reset,
+.codex-usage-incident {
+  font-size: 0.9em;
+}
+
+.codex-usage-bar {
+  -barlevel-height: 6px;
+  -barlevel-background-color: rgba(127, 127, 127, 0.3);
+  -barlevel-active-background-color: -st-accent-color;
+  -barlevel-overdrive-color: -st-accent-color;
+}
+
+.codex-usage-bar.warning {
+  -barlevel-active-background-color: #e5a50a;
+}
+
+.codex-usage-bar.critical {
+  -barlevel-active-background-color: #e01b24;
+}
+
+.codex-usage-panel {
+  spacing: 10px;
+}
+
+.codex-usage-panel-limit {
+  spacing: 4px;
+}
+
+.codex-usage-panel-label {
+  font-size: 0.85em;
+}
+
+.codex-usage-panel-percent.warning {
+  color: #e5a50a;
+}
+
+.codex-usage-panel-percent.critical {
+  color: #e01b24;
+}

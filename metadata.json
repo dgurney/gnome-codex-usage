@@ -1,0 +1,7 @@
+{
+  "uuid": "codex-usage@gurney.dev",
+  "name": "Codex Usage",
+  "description": "Shows your remaining Codex usage and when each limit resets. Uses your ChatGPT sign-in through the Codex CLI.",
+  "shell-version": ["51"],
+  "settings-schema": "org.gnome.shell.extensions.codex-usage"
+}
