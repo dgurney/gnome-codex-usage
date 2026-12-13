@@ -5,6 +5,11 @@ usage limit is left in the top bar. Click it to see your ChatGPT plan,
 reset times, and any additional limits. The windows match what Codex
 reports for your account, so you might see only a weekly limit.
 
+When Codex reports a balance, the menu shows how many resets you have
+banked. If you have any, choose **Use reset…** and confirm to spend one
+on an eligible usage limit. The extension rechecks your account and
+balance before redeeming, then refreshes your usage.
+
 The menu also shows [OpenAI service status](https://status.openai.com)
 and unresolved incidents. Click the status to open the status page, or
 turn it off in the extension’s preferences.
@@ -20,6 +25,7 @@ API keys do not provide ChatGPT plan limits.
 
 Each refresh starts `codex app-server` locally and uses the documented
 [account/read and account/rateLimits/read methods](https://developers.openai.com/codex/app-server/).
+Confirmed resets use `account/rateLimitResetCredit/consume`.
 Codex handles sign-in and token renewal. The extension never reads or
 stores tokens. For file-based sign-ins, it watches for changes to
 `$CODEX_HOME/auth.json` (by default `~/.codex/auth.json`) to refresh

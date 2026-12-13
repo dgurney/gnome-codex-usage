@@ -7,18 +7,28 @@ import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {BarLevel} from 'resource:///org/gnome/shell/ui/barLevel.js';
+import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {formatClockTime, formatReset, percentLeft, usageLevel} from './format.js';
 import {STATUS_PAGE_URL, fetchServiceStatus} from './status.js';
-import {SignInError, UsageError, fetchUsage} from './usage.js';
+import {SignInError, UsageError, fetchUsage, matchesBalance, useReset} from './usage.js';
 
 const REFRESH_INTERVAL_SECONDS = 5 * 60;
 const REFRESH_ON_OPEN_AFTER_MS = 60 * 1000;
 const HTTP_TIMEOUT_SECONDS = 15;
 const DIM_OPACITY = 180;
+
+const RESET_MESSAGES = {
+    reset: 'Codex applied the reset.',
+    alreadyRedeemed: 'Codex already applied this reset.',
+    nothingToReset: 'No usage limit is eligible for a reset.',
+    noCredit: 'No banked resets are available.',
+    balanceChanged: 'Your account or reset balance changed. Check the menu and try again.',
+};
 
 function wrappedLabel(text, props = {}) {
     const label = new St.Label({text, ...props});
@@ -72,6 +82,12 @@ const Indicator = GObject.registerClass(
 
             this._limitsSection = new PopupMenu.PopupMenuSection();
             this.menu.addMenuItem(this._limitsSection);
+            this._resetCount = new PopupMenu.PopupMenuItem('', {reactive: false, can_focus: false});
+            this.menu.addMenuItem(this._resetCount);
+            this._resetAction = this.menu.addAction('Use reset…', () => this._confirmReset());
+            this._resetDialog = null;
+            this._resetting = false;
+            this._pendingReset = null;
             this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
             this._statusItem = new PopupMenu.PopupMenuItem('', {reactive: false, can_focus: false});
             this._statusItem.label.add_style_class_name('codex-usage-status');
@@ -209,14 +225,87 @@ const Indicator = GObject.registerClass(
             this._serviceItem.label_actor = description ?? rows[0];
         }
 
+        _renderResets() {
+            const resets = this._usage?.resets;
+            this._resetCount.visible = Boolean(resets);
+            this._resetAction.visible = resets?.count > 0;
+            if (resets) {
+                this._resetCount.label.text = resets.count === 1 ? '1 banked reset' : `${resets.count} banked resets`;
+            }
+            this._resetAction.label.text = this._resetting ? 'Using reset…' : 'Use reset…';
+            this._resetAction.setSensitive(!this._refreshing && !this._resetting && !this._error);
+        }
+
+        _confirmReset() {
+            if (this._resetDialog || !this._resetAction.visible || !this._resetAction.sensitive) {
+                return;
+            }
+            const resets = this._usage.resets;
+            const dialog = new ModalDialog.ModalDialog();
+            this._resetDialog = dialog;
+            dialog.connect('destroy', () => {
+                this._resetDialog = null;
+            });
+            dialog.contentLayout.add_child(
+                new Dialog.MessageDialogContent({
+                    title: 'Use a banked Codex reset?',
+                    description: 'This will spend one banked reset on an eligible usage limit. You can’t undo this.',
+                })
+            );
+            dialog.setButtons([
+                {label: 'Cancel', key: Clutter.KEY_Escape, action: () => dialog.close()},
+                {
+                    label: 'Use reset',
+                    action: () => {
+                        dialog.close();
+                        this._useReset(resets);
+                    },
+                },
+            ]);
+            dialog.open();
+        }
+
+        async _useReset(resets) {
+            if (this._resetting || this._cancellable.is_cancelled()) {
+                return;
+            }
+            this._resetting = true;
+            this._renderResets();
+            // Reuse the key if the previous reply was lost.
+            if (!this._pendingReset || !matchesBalance(this._pendingReset, resets)) {
+                this._pendingReset = {...resets, idempotencyKey: GLib.uuid_string_random()};
+            }
+            let message;
+            try {
+                const outcome = await useReset(this._cancellable, this._pendingReset);
+                this._pendingReset = null;
+                message = RESET_MESSAGES[outcome];
+            } catch {
+                message = 'Could not confirm the reset. Check your usage before trying again.';
+            } finally {
+                this._resetting = false;
+            }
+            if (!this._cancellable.is_cancelled()) {
+                Main.notify('Codex Usage', message);
+                this._refresh();
+            }
+        }
+
         async _refresh() {
+            if (this._resetting) {
+                return;
+            }
             if (this._refreshing) {
                 this._refreshQueued = true;
                 return;
             }
             this._refreshing = true;
+            this._renderResets();
             try {
                 this._usage = await fetchUsage(this._cancellable);
+                if (this._pendingReset && !matchesBalance(this._pendingReset, this._usage.resets)) {
+                    this._pendingReset = null;
+                }
                 this._updatedAt = Date.now();
                 this._error = null;
             } catch (e) {
@@ -224,6 +313,7 @@ const Indicator = GObject.registerClass(
                     return;
                 }
                 if (e instanceof SignInError) {
+                    this._pendingReset = null;
                     this._usage = null;
                     this._updatedAt = null;
                 }
@@ -257,6 +347,7 @@ const Indicator = GObject.registerClass(
                 this._limitsSection.addMenuItem(new LimitItem(limit, now, use24h));
             }
 
+            this._renderResets();
             this._renderPanel();
 
             if (this._error !== null) {
@@ -320,6 +411,7 @@ const Indicator = GObject.registerClass(
             GLib.source_remove(this._timerId);
             this._settings.disconnect(this._settingsChangedId);
             this._cancellable.cancel();
+            this._resetDialog?.close();
             this._credentialsMonitor.cancel();
             super._onDestroy();
         }

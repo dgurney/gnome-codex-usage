@@ -22,7 +22,13 @@ export async function run() {
     }
     indicator.menu.open();
     await sleep(300);
-    const {limits, planName} = indicator._usage;
+    const {limits, planName, resets} = indicator._usage;
+    if (indicator._resetCount.visible !== Boolean(resets) || indicator._resetAction.visible !== resets?.count > 0) {
+        throw new Error('Reset controls do not match the reported balance');
+    }
+    if (resets && !indicator._resetCount.label.text.startsWith(`${resets.count} `)) {
+        throw new Error('Unexpected reset count');
+    }
     const shown = limits.filter(limit => limit.panelLabel !== null);
     if (indicator._panelBox.get_n_children() !== Math.max(1, shown.length)) {
         throw new Error('Unexpected number of panel labels');

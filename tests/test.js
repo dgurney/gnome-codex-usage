@@ -4,7 +4,7 @@ import GLib from 'gi://GLib';
 
 import {formatClockTime, formatDuration, formatReset, percentLeft, usageLevel} from '../format.js';
 import {parseServiceStatus} from '../status.js';
-import {SignInError, UsageError, parseUsage, readUsage} from '../usage.js';
+import {SignInError, UsageError, parseUsage, runSession} from '../usage.js';
 
 let failures = 0;
 
@@ -57,16 +57,17 @@ const WEEK_LIMIT = {title: 'Weekly limit', panelLabel: '7d', utilization: 0, res
 check('single snapshot', parseUsage({rateLimits: CODEX, rateLimitsByLimitId: null}), {
     planName: 'ChatGPT Plus',
     limits: [SESSION_LIMIT, WEEK_LIMIT],
+    resets: null,
 });
 check(
     'the only window can be weekly',
     parseUsage({rateLimits: {primary: WEEK, secondary: null, planType: 'prolite'}}),
-    {planName: 'ChatGPT Pro', limits: [WEEK_LIMIT]}
+    {planName: 'ChatGPT Pro', limits: [WEEK_LIMIT], resets: null}
 );
 check(
     'account plan when the snapshot has none',
     parseUsage({rateLimits: {primary: null, secondary: null, planType: null}}, 'business'),
-    {planName: 'ChatGPT Business', limits: []}
+    {planName: 'ChatGPT Business', limits: [], resets: null}
 );
 check(
     'additional limits appear only in the menu, without duplicating Codex',
@@ -87,6 +88,7 @@ check(
             {...WEEK_LIMIT, title: 'Spark (7d)', panelLabel: null},
             {...SESSION_LIMIT, title: 'other (Secondary)', panelLabel: null},
         ],
+        resets: null,
     }
 );
 check(
@@ -99,7 +101,11 @@ check(
             individualLimit: {limit: '500', remainingPercent: 75, resetsAt: NOW / 1000},
         },
     }),
-    {planName: null, limits: [{title: 'Individual limit', panelLabel: null, utilization: 25, resetsAt: NOW}]}
+    {
+        planName: null,
+        limits: [{title: 'Individual limit', panelLabel: null, utilization: 25, resetsAt: NOW}],
+        resets: null,
+    }
 );
 check(
     'unlimited spend caps do not represent a usage window',
@@ -129,13 +135,13 @@ for (const [indicator, level] of [
     );
 }
 
-async function exchange(replies) {
+async function exchange(replies, resetAttempt = null) {
     const lines = replies.map(reply => JSON.stringify(reply)).join('\n') + '\n';
     const input = new Gio.DataInputStream({
         base_stream: Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(new TextEncoder().encode(lines))),
     });
     const output = Gio.MemoryOutputStream.new_resizable();
-    const result = await readUsage(input, output, null);
+    const result = await runSession(input, output, null, resetAttempt);
     output.close(null);
     const messages = new TextDecoder()
         .decode(output.steal_as_bytes().get_data())
@@ -160,6 +166,38 @@ check(
 );
 check('no forced token refresh', messages[2].params.refreshToken, false);
 check('notifications do not interrupt a read', result.limits, [SESSION_LIMIT, WEEK_LIMIT]);
+
+const ATTEMPT = {count: 2, accountId: 'original', idempotencyKey: GLib.uuid_string_random()};
+function balance(availableCount, accountId = 'original') {
+    return {
+        id: 3,
+        result: {
+            rateLimits: CODEX,
+            accountId,
+            rateLimitResetCredits: {availableCount, credits: null},
+        },
+    };
+}
+
+const empty = await exchange([INITIALIZED, ACCOUNT, balance(0)]);
+check('zero is a reported balance', empty.result.resets.count, 0);
+const banked = await exchange([INITIALIZED, ACCOUNT, balance(2)]);
+check('count without credit details', banked.result.resets.count, 2);
+check('a positive balance does not trigger a reset', banked.messages.length, 4);
+
+for (const outcome of ['reset', 'alreadyRedeemed', 'nothingToReset', 'noCredit']) {
+    const response = await exchange([INITIALIZED, ACCOUNT, balance(2), {id: 4, result: {outcome}}], ATTEMPT);
+    check(`reset outcome ${outcome}`, response.result, outcome);
+    check(`one confirmed redemption for ${outcome}`, response.messages.slice(4), [
+        {id: 4, method: 'account/rateLimitResetCredit/consume', params: {idempotencyKey: ATTEMPT.idempotencyKey}},
+    ]);
+}
+
+for (const changed of [balance(2, 'other'), balance(1), balance(0), {id: 3, result: {rateLimits: CODEX}}]) {
+    const response = await exchange([INITIALIZED, ACCOUNT, changed], ATTEMPT);
+    check('stale confirmation', response.result, 'balanceChanged');
+    check('no redemption with a changed account or balance', response.messages.length, 4);
+}
 
 for (const [name, replies, ErrorType] of [
     ['signed out', [INITIALIZED, {id: 2, result: {account: null}}], SignInError],

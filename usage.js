@@ -12,7 +12,7 @@ export class UsageError extends Error {}
 export class SignInError extends UsageError {}
 
 // Each refresh gets a fresh view of the CLI's current account, including keyring sign-ins.
-export async function fetchUsage(cancellable) {
+async function runAppServer(cancellable, resetAttempt) {
     const launcher = new Gio.SubprocessLauncher({
         flags: Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
     });
@@ -36,10 +36,10 @@ export async function fetchUsage(cancellable) {
     });
 
     try {
-        return await readUsage(input, output, cancellable);
+        return await runSession(input, output, cancellable, resetAttempt);
     } catch (e) {
         if (timeoutId === 0) {
-            throw new UsageError('Codex took too long to return usage.');
+            throw new UsageError('Codex took too long to respond.');
         }
         throw e;
     } finally {
@@ -54,7 +54,7 @@ export async function fetchUsage(cancellable) {
 }
 
 // Codex app-server uses newline-delimited JSON-RPC on stdio.
-export async function readUsage(input, output, cancellable) {
+export async function runSession(input, output, cancellable, resetAttempt) {
     async function send(message) {
         const bytes = new TextEncoder().encode(`${JSON.stringify(message)}\n`);
         await output.write_all_async(bytes, GLib.PRIORITY_DEFAULT, cancellable);
@@ -66,7 +66,7 @@ export async function readUsage(input, output, cancellable) {
         while (true) {
             const [line] = await input.read_line_async(GLib.PRIORITY_DEFAULT, cancellable);
             if (line === null) {
-                throw new UsageError('Codex stopped before returning usage. Check that `codex app-server` works.');
+                throw new UsageError('Codex stopped before replying. Check that `codex app-server` works.');
             }
             const reply = JSON.parse(new TextDecoder().decode(line));
             if (reply.id !== id || reply.method !== undefined) {
@@ -75,9 +75,11 @@ export async function readUsage(input, output, cancellable) {
             if (reply.error) {
                 // Raw server errors can include account or network details.
                 if (reply.error.code === -32601) {
-                    throw new UsageError('Update the Codex CLI to read usage limits.');
+                    throw new UsageError('Update the Codex CLI to use this feature.');
                 }
-                throw new UsageError('Codex could not read usage. Check your connection and `codex login status`.');
+                throw new UsageError(
+                    'Codex could not complete the request. Check your connection and `codex login status`.'
+                );
             }
             return reply.result;
         }
@@ -90,7 +92,32 @@ export async function readUsage(input, output, cancellable) {
         throw new SignInError('Run `codex login` and sign in with ChatGPT to see your Codex limits.');
     }
     const data = await request(3, 'account/rateLimits/read', {excludeResetCreditDetails: true});
-    return parseUsage(data, account.planType);
+    const usage = parseUsage(data, account.planType);
+    if (!resetAttempt) {
+        return usage;
+    }
+
+    // Recheck the account and balance in the same session that spends the credit.
+    const {resets} = usage;
+    if (!matchesBalance(resetAttempt, resets)) {
+        return 'balanceChanged';
+    }
+    const {outcome} = await request(4, 'account/rateLimitResetCredit/consume', {
+        idempotencyKey: resetAttempt.idempotencyKey,
+    });
+    return outcome;
+}
+
+export function matchesBalance(attempt, resets) {
+    return resets?.count > 0 && resets.accountId === attempt.accountId && resets.count === attempt.count;
+}
+
+export function fetchUsage(cancellable) {
+    return runAppServer(cancellable, null);
+}
+
+export function useReset(cancellable, attempt) {
+    return runAppServer(cancellable, attempt);
 }
 
 const PLAN_NAMES = {
@@ -164,7 +191,7 @@ function addLimits(limits, snapshot, name) {
     }
 }
 
-export function parseUsage({rateLimits, rateLimitsByLimitId}, accountPlan) {
+export function parseUsage({rateLimits, rateLimitsByLimitId, rateLimitResetCredits, accountId}, accountPlan) {
     // The single-limit response mirrors the default entry in the multi-limit view.
     const main = rateLimitsByLimitId?.codex ?? rateLimits;
     const plan = PLAN_NAMES[main.planType ?? accountPlan];
@@ -175,5 +202,6 @@ export function parseUsage({rateLimits, rateLimitsByLimitId}, accountPlan) {
             addLimits(limits, snapshot, snapshot.limitName ?? id);
         }
     }
-    return {planName: plan ? `ChatGPT ${plan}` : null, limits};
+    const resets = rateLimitResetCredits ? {count: rateLimitResetCredits.availableCount, accountId} : null;
+    return {planName: plan ? `ChatGPT ${plan}` : null, limits, resets};
 }
