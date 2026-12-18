@@ -62,8 +62,15 @@ check('single snapshot', parseUsage({rateLimits: CODEX, rateLimitsByLimitId: nul
 check(
     'the only window can be weekly',
     parseUsage({rateLimits: {primary: WEEK, secondary: null, planType: 'prolite'}}),
-    {planName: 'ChatGPT Pro', limits: [WEEK_LIMIT], resets: null}
+    {planName: 'ChatGPT Pro 100', limits: [WEEK_LIMIT], resets: null}
 );
+for (const [planType, expected] of [
+    ['pro', 'ChatGPT Pro 200'],
+    ['promax', 'ChatGPT Pro 500'],
+    ['team', 'ChatGPT Business'],
+]) {
+    check(`plan name for ${planType}`, parseUsage({rateLimits: {...CODEX, planType}}).planName, expected);
+}
 check(
     'account plan when the snapshot has none',
     parseUsage({rateLimits: {primary: null, secondary: null, planType: null}}, 'business'),
